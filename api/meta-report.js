@@ -1,6 +1,7 @@
 // api/meta-report.js — Meta izveštaj za jednog klijenta: Meta brojke (iz baze, stižu iz Make-a) + GA4 prihod
 // spojen po oglasu / kampanji.
 // GET /api/meta-report?client_id=..&from=YYYY-MM-DD&to=YYYY-MM-DD   (ili &days=7 – poslednjih N dana do juče)
+//     /api/meta-report?client_id=..&check=1                          → samo {connected:true|false}
 //
 // Načela:
 //  • Meta prihod i GA4 prihod se NIKAD ne mešaju – vraćaju se odvojeno (meta_revenue / ga4_revenue).
@@ -236,7 +237,7 @@ export function buildReport({ metaRows, campRows, ga4Rows, modes, toEur, ga4ToEu
     match: {
       ga4_meta_revenue: r2(ga4MetaRevenue),
       matched_revenue: r2(matchedRev),
-      matched_share: ga4MetaRevenue > 0 ? Math.round((matchedRev / ga4MetaRevenue) * 1000) / 10 : null, // u %
+      matched_share: ga4MetaRevenue > 0 ? Math.floor((matchedRev / ga4MetaRevenue) * 1000) / 10 : null, // u %, zaokruženo NADOLE (da "100%" znači zaista sve)
       by: { ad_id: r2(how.ad_id), campaign_id: r2(how.campaign_id), campaign_name: r2(how.campaign_name) },
       ambiguous_revenue: r2(ambiguous)
     },
@@ -276,6 +277,8 @@ export default async function handler(req, res) {
   try {
     // Nalozi klijenta
     const accs = await db(`meta_accounts?client_id=eq.${client_id}&select=account_id,utm_match`);
+    // Brza provera za ekran: da li klijent ima Meta nalog (prikaz prekidača Google Ads / Meta)
+    if (req.query.check === "1") return res.status(200).json({ connected: Array.isArray(accs) && accs.length > 0 });
     if (!Array.isArray(accs) || !accs.length) return res.status(404).json({ error: "no_meta" });
     const ids = accs.map((a) => a.account_id).filter((x) => /^\d{1,30}$/.test(x));
     const inList = `in.(${ids.join(",")})`;
