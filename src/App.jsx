@@ -1,5 +1,7 @@
-import { useState, useEffect, useRef, useMemo, Fragment } from "react";
+import { useState, useEffect, useRef, useMemo, Fragment, lazy, Suspense } from "react";
 import { createClient } from "@supabase/supabase-js";
+// Meta prikaz u Campaign Intelligence – poseban fajl, preuzima se tek kad korisnik otvori Meta
+const MetaCampaigns=lazy(()=>import("./MetaCampaigns.jsx"));
 
 // ── IMAGE TYPE DETECTOR ───────────────────────────────────────────────────────
 function getImageMediaType(base64){
@@ -3467,6 +3469,12 @@ function CampaignsMod({t,lang,goMod}){
   const [customFrom,setCustomFrom]=useState("");
   const [customTo,setCustomTo]=useState("");
   const [mode,setMode]=useState("byCampaign"); // byCampaign | byProduct | byCategory | byKeyword
+  const [platform,setPlatform]=useState("google"); // google | meta
+  const [metaOn,setMetaOn]=useState(false); // klijent ima povezan Meta nalog → prikazuje se prekidač
+  const checkMeta=(client)=>{
+    setMetaOn(false); setPlatform("google");
+    fetch(`/api/meta-report?client_id=${client.id}&check=1`).then(r=>r.ok?r.json():null).then(d=>setMetaOn(!!(d&&d.connected))).catch(()=>setMetaOn(false));
+  };
   const [appliedQs,setAppliedQs]=useState(""); // period koji je stvarno ucitan (za tab Kljucne reci)
   const kwMob=typeof window!=="undefined"&&window.innerWidth<700;
   const [loading,setLoading]=useState(false);
@@ -3720,7 +3728,7 @@ function CampaignsMod({t,lang,goMod}){
         {sr?"Nema klijenata još. Dodaj jednog iznad.":"No clients yet. Add one above."}
       </div>
       :<div style={{display:"flex",flexDirection:"column",gap:8}}>
-        {clients.map(c=><button key={c.id} onClick={()=>{setSelectedClient(c);load(c);}} style={{background:"rgba(255,255,255,0.03)",border:`1px solid ${C.brd}`,borderRadius:10,padding:"12px 16px",textAlign:"left",cursor:"pointer",color:C.txt,fontWeight:600,fontSize:13}}>
+        {clients.map(c=><button key={c.id} onClick={()=>{setSelectedClient(c);load(c);checkMeta(c);}} style={{background:"rgba(255,255,255,0.03)",border:`1px solid ${C.brd}`,borderRadius:10,padding:"12px 16px",textAlign:"left",cursor:"pointer",color:C.txt,fontWeight:600,fontSize:13}}>
           👤 {c.name}
         </button>)}
       </div>
@@ -3753,6 +3761,13 @@ function CampaignsMod({t,lang,goMod}){
       <button onClick={applyCustom} disabled={!customFrom||!customTo} style={{padding:"12px 18px",borderRadius:10,border:"none",background:!customFrom||!customTo?"rgba(99,102,241,0.3)":"linear-gradient(135deg,#6366F1,#4f46e5)",color:"#fff",fontSize:13,fontWeight:700,cursor:!customFrom||!customTo?"default":"pointer"}}>{sr?"Primeni":"Apply"}</button>
     </div>}
 
+    {metaOn&&<div style={{display:"flex",gap:8,marginBottom:12,flexWrap:"wrap"}} role="tablist" aria-label={sr?"Platforma":"Platform"}>
+      {[{v:"google",l:"Google Ads",dot:"#FBBC04"},{v:"meta",l:"Meta",dot:"#1877F2"}].map(p=><button key={p.v} role="tab" aria-selected={platform===p.v} onClick={()=>setPlatform(p.v)} style={{display:"flex",alignItems:"center",gap:8,padding:"8px 16px",borderRadius:10,border:`1px solid ${platform===p.v?"rgba(99,102,241,0.6)":C.brd}`,background:platform===p.v?"rgba(99,102,241,0.2)":"transparent",color:platform===p.v?C.txt:C.mut,fontSize:13,fontWeight:700,cursor:"pointer"}}><span style={{width:9,height:9,borderRadius:"50%",background:p.dot,display:"inline-block"}}/>{p.l}</button>)}
+    </div>}
+
+    {platform==="meta"&&metaOn&&<Suspense fallback={<SkCards n={5}/>}><MetaCampaigns clientId={selectedClient.id} sr={sr} qs={appliedQs} mob={kwMob}/></Suspense>}
+
+    {(platform==="google"||!metaOn)&&<>
     <div style={{display:"flex",gap:6,marginBottom:18,flexWrap:"wrap"}}>
       {modes.map(m=><button key={m.v} onClick={()=>switchMode(m.v)} style={{padding:"8px 14px",borderRadius:10,border:`1px solid ${mode===m.v?"rgba(99,102,241,0.6)":C.brd}`,background:mode===m.v?"rgba(99,102,241,0.2)":"transparent",color:mode===m.v?C.acl:C.mut,fontSize:13,fontWeight:600,cursor:"pointer"}}>{m.l}</button>)}
     </div>
@@ -4048,6 +4063,7 @@ function CampaignsMod({t,lang,goMod}){
         </>}
       </div>}
     </div>}
+    </>}
   </div>;
 }
 
@@ -5594,7 +5610,7 @@ function BeyondRoasMod({t,lang}){
         {/* Gore, odmah vidljivo: šta je učitano + novi fajl (ranije samo na dnu, ispod tabele) */}
         <div style={{flex:"1 1 320px",minWidth:0}}>
           <div style={{color:"#fff",fontSize:13.5,fontWeight:700}}>{nf(s.row_count)} {sr?"proizvoda":"products"} · {s.value_type==="margin"?(sr?"zarada po komadu":"profit per unit"):(sr?"nabavne cene":"purchase prices")}</div>
-          <div style={{color:C.mut,fontSize:12,marginTop:2,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{[s.source_name,s.uploaded_at?(sr?"učitano ":"uploaded ")+new Date(s.uploaded_at).toLocaleString(sr?"sr-Latn-RS":"en-GB",{day:"numeric",month:"numeric",year:"numeric",hour:"2-digit",minute:"2-digit"}):null,`PDV ${s.prices_include_vat===false?(sr?"nije u cenama":"not in prices"):`${s.vat_rate!=null?s.vat_rate:20}%`}`].filter(Boolean).join(" · ")}</div>
+          <div style={{color:C.mut,fontSize:12,marginTop:2,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{[s.source_name,s.uploaded_at?(sr?"učitano ":"uploaded ")+new Date(s.uploaded_at).toLocaleString(sr?"sr-Latn-RS":"en-GB",{day:"numeric",month:"numeric",year:"numeric",hour:"2-digit",minute:"2-digit"}):null,`${sr?"PDV":"VAT"} ${s.prices_include_vat===false?(sr?"nije u cenama":"not in prices"):`${s.vat_rate!=null?s.vat_rate:20}%`}`].filter(Boolean).join(" · ")}</div>
           {savedMsg&&<div style={{color:C.grn,fontSize:12,marginTop:3}}>✓ {savedMsg}</div>}
         </div>
         <button disabled={parsing} onClick={()=>fileRef.current&&fileRef.current.click()} style={{...btn(true,parsing),padding:"9px 16px"}}>{parsing?<>{sr?"Čitam fajl ":"Reading file "}<PmDots/></>:(sr?"Učitaj novi fajl":"Upload a new file")}</button>
