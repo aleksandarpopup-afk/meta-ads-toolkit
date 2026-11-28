@@ -2,6 +2,8 @@ import { useState, useEffect, useRef, useMemo, Fragment, lazy, Suspense } from "
 import { createClient } from "@supabase/supabase-js";
 // Meta prikaz u Campaign Intelligence – poseban fajl, preuzima se tek kad korisnik otvori Meta
 const MetaCampaigns=lazy(()=>import("./MetaCampaigns.jsx"));
+// Meta nalozi klijenta u modulu Clients – poseban fajl
+const MetaConnect=lazy(()=>import("./MetaConnect.jsx"));
 
 // ── IMAGE TYPE DETECTOR ───────────────────────────────────────────────────────
 function getImageMediaType(base64){
@@ -2531,7 +2533,7 @@ function MyClientsMod({t,lang,goMod}){
   };
 
   const deleteClient=async(id)=>{
-    if(!window.confirm(sr?"Obrisati klijenta i sve njegove podatke (veze sa GA4 i Google Ads, budžete, uvoze)?":"Delete the client and all their data (GA4 and Google Ads connections, budgets, imports)?")) return;
+    if(!window.confirm(sr?"Obrisati klijenta i sve njegove podatke (veze sa GA4, Google Ads i Metom, budžete, uvoze)?":"Delete the client and all their data (GA4, Google Ads and Meta connections, budgets, imports)?")) return;
     try{
       const r=await fetch(`/api/clients?id=${id}&user_id=${localStorage.getItem("mat_user_id")}`,{method:"DELETE"});
       if(!r.ok) throw new Error();
@@ -2660,6 +2662,8 @@ function MyClientsMod({t,lang,goMod}){
 
     {gadsError&&<div style={{color:C.red,fontSize:12,marginBottom:16}}>⚠️ {sr?"Greška pri povezivanju Google Ads":"Google Ads connection error"}: {gadsError}</div>}
 
+    <Suspense fallback={<div style={{color:C.mut,fontSize:12,marginBottom:20}}>{sr?"Proveravam Meta status...":"Checking Meta status..."}</div>}><MetaConnect clientId={selected.id} sr={sr}/></Suspense>
+
   </div>;
 
   return <div>
@@ -2680,7 +2684,7 @@ function MyClientsMod({t,lang,goMod}){
     {!loading&&clients.length===0&&<div style={{textAlign:"center",padding:"32px 0"}}>
       <div style={{fontSize:40,marginBottom:12}}>👥</div>
       <div style={{color:C.txt,fontWeight:700,fontSize:15,marginBottom:8}}>{sr?"Još nema klijenata":"No clients yet"}</div>
-      <div style={{color:C.mut,fontSize:13,marginBottom:20}}>{sr?"Klikni \"+ Novi klijent\" iznad da dodaš prvog klijenta. Posle ga po želji možeš povezati sa GA4 i Google Ads nalogom.":"Click \"+ New client\" above to add your first client. You can then connect it to GA4 and Google Ads if you want."}</div>
+      <div style={{color:C.mut,fontSize:13,marginBottom:20}}>{sr?"Klikni \"+ Novi klijent\" iznad da dodaš prvog klijenta. Posle ga po želji možeš povezati sa GA4, Google Ads i Meta nalogom.":"Click \"+ New client\" above to add your first client. You can then connect it to GA4, Google Ads and Meta if you want."}</div>
     </div>}
 
     {!loading&&clients.length>0&&<div style={{display:"flex",flexDirection:"column",gap:10}}>
