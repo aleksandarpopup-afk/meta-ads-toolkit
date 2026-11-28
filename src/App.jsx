@@ -1067,11 +1067,11 @@ function BudgetPacingMod({t,lang}){
             [sr?"Dnevno potrebno":"Daily needed",calc.daily==null?"–":fmtMoney(calc.daily,cur)],
           ].map(([l,v])=><div key={l}><div style={{color:C.dim,fontSize:10,fontWeight:700,textTransform:"uppercase",letterSpacing:"0.6px"}}>{l}</div><div style={{fontSize:13,fontWeight:600,marginTop:2}}>{v}</div></div>)}
         </div>
-        {b.auto&&<div style={{color:"#10B981",fontSize:11,marginTop:8,fontWeight:600}}>⚡ {sr?"Automatski iz Google Ads":"Automatic from Google Ads"} · {sr?"podaci zaključno sa":"data up to"} {bpParse(b.auto.data_through).toLocaleDateString(sr?"sr-RS":"en-GB")}{b.campaign_filter?` · ${sr?"kampanje koje sadrže":"campaigns containing"} "${b.campaign_filter}"`:""}</div>}
-        {b.auto&&b.auto.stale&&<div style={{color:C.yel,fontSize:11,marginTop:4}}>{sr?"Google Ads podaci nisu osveženi od tada. Veza je verovatno istekla – u Clients otkači i ponovo poveži Google Ads.":"Google Ads data hasn't refreshed since then. The connection has probably expired – in Clients, disconnect and reconnect Google Ads."}</div>}
+        {b.auto&&<div style={{color:"#10B981",fontSize:11,marginTop:8,fontWeight:600}}>⚡ {b.auto.source==="meta"?(sr?"Automatski iz Meta":"Automatic from Meta"):(sr?"Automatski iz Google Ads":"Automatic from Google Ads")} · {sr?"podaci zaključno sa":"data up to"} {bpParse(b.auto.data_through).toLocaleDateString(sr?"sr-RS":"en-GB")}{b.campaign_filter?(b.auto.source==="meta"?(()=>{const f=bpParseFilter(b.campaign_filter);return [f.inc.length?` · ${sr?"kampanje koje sadrže":"campaigns containing"} ${f.inc.map(x=>`"${x}"`).join(sr?" ili ":" or ")}`:"",f.exc.length?` · ${sr?"osim":"except"} ${f.exc.map(x=>`"${x}"`).join(", ")}`:""].join("");})():` · ${sr?"kampanje koje sadrže":"campaigns containing"} "${b.campaign_filter}"`):""}</div>}
+        {b.auto&&b.auto.stale&&<div style={{color:C.yel,fontSize:11,marginTop:4}}>{b.auto.source==="meta"?(sr?"Meta podaci nisu stigli od tada. Proveri da li jutarnji Make scenario radi.":"Meta data hasn't arrived since then. Check that the morning Make scenario is running."):(sr?"Google Ads podaci nisu osveženi od tada. Veza je verovatno istekla – u Clients otkači i ponovo poveži Google Ads.":"Google Ads data hasn't refreshed since then. The connection has probably expired – in Clients, disconnect and reconnect Google Ads.")}</div>}
         {b.auto&&!b.auto.fx_ok&&<div style={{color:C.yel,fontSize:11,marginTop:4}}>{sr?"Kurs za konverziju valute trenutno nije dostupan – iznosi su prikazani bez konverzije.":"The exchange rate is currently unavailable – amounts are shown without conversion."}</div>}
-        {b.auto&&b.auto.overlap&&<div style={{color:C.yel,fontSize:11,marginTop:4}}>{sr?"Ovaj budžet se preklapa sa drugim Google Ads budžetom istog klijenta – ista potrošnja se možda broji dvaput. Proveri filtere kampanja.":"This budget overlaps another Google Ads budget of the same client – the same spend may be counted twice. Check the campaign filters."}</div>}
-        {b.auto_error&&<div style={{color:C.yel,fontSize:11,marginTop:8}}>{sr?"Automatski Google Ads podaci trenutno nisu dostupni. Pokušaj ponovo kasnije.":"Automatic Google Ads data is currently unavailable. Try again later."}</div>}
+        {b.auto&&b.auto.overlap&&<div style={{color:C.yel,fontSize:11,marginTop:4}}>{b.auto.source==="meta"?(sr?"Ovaj budžet obuhvata iste kampanje kao drugi Meta budžet istog klijenta – ista potrošnja se broji dvaput. Proveri filtere kampanja.":"This budget covers the same campaigns as another Meta budget of the same client – the same spend is counted twice. Check the campaign filters."):(sr?"Ovaj budžet se preklapa sa drugim Google Ads budžetom istog klijenta – ista potrošnja se možda broji dvaput. Proveri filtere kampanja.":"This budget overlaps another Google Ads budget of the same client – the same spend may be counted twice. Check the campaign filters.")}</div>}
+        {b.auto_error&&<div style={{color:C.yel,fontSize:11,marginTop:8}}>{b.platform==="meta"?(sr?"Automatski Meta podaci trenutno nisu dostupni. Pokušaj ponovo kasnije.":"Automatic Meta data is currently unavailable. Try again later."):(sr?"Automatski Google Ads podaci trenutno nisu dostupni. Pokušaj ponovo kasnije.":"Automatic Google Ads data is currently unavailable. Try again later.")}</div>}
         {!b.auto&&calc.stale&&calc.last&&<div style={{color:C.yel,fontSize:11,marginTop:8}}>{sr?`Poslednji unos: ${bpParse(calc.last.entry_date).toLocaleDateString("sr-RS")} – unesi današnje stanje.`:`Last entry: ${bpParse(calc.last.entry_date).toLocaleDateString("en-GB")} – enter today's figure.`}</div>}
         <div style={{display:"flex",gap:8,marginTop:10,alignItems:"center",flexWrap:"wrap"}}>
           {canEnter(b)&&<input type="text" inputMode="decimal" value={inputs[b.id]||""} onChange={e=>setInputs(p=>({...p,[b.id]:e.target.value}))}
@@ -1100,6 +1100,47 @@ function BudgetPacingMod({t,lang}){
 }
 
 // Forma: novi budzet, izmena budzeta ili "Novi period" (lista klijenata iz prethodnog meseca, bez iznosa)
+// Meta filter kampanja budžeta: "Performance, -Marketing" → uključi / isključi (isto pravilo kao na serveru)
+function bpParseFilter(f){ const inc=[],exc=[]; String(f||"").split(",").forEach(r=>{const t=r.trim(); if(!t) return; if(t.startsWith("-")){const x=t.slice(1).trim(); if(x) exc.push(x);} else inc.push(t);}); return {inc,exc}; }
+function bpComposeFilter(inc,exc){ const a=String(inc||"").split(",").map(x=>x.trim().replace(/^-+/,"").trim()).filter(Boolean); const b=String(exc||"").split(",").map(x=>x.trim().replace(/^-+/,"").trim()).filter(Boolean).map(x=>"-"+x); return [...a,...b].join(", ").slice(0,300); }
+
+// Pregled: koje Meta kampanje obuhvata filter budžeta (sa potrošnjom u periodu)
+function BpMetaPreview({clientId,start,end,filter,sr}){
+  const [st,setSt]=useState({loading:false,data:null,err:false});
+  const today=bpToday();
+  const yest=bpAddDays(today,-1);
+  let from=start, to=end&&end<yest?end:yest;
+  if(!from||from>yest){ to=yest; from=bpAddDays(yest,-29); }
+  useEffect(()=>{
+    if(!clientId||!from||!to||to<from){ setSt({loading:false,data:null,err:false}); return; }
+    let alive=true; setSt(x=>({...x,loading:true,err:false}));
+    const t=setTimeout(()=>{
+      fetch(`/api/budgets?action=preview&client_id=${clientId}&from=${from}&to=${to}&filter=${encodeURIComponent(filter||"")}`)
+        .then(r=>r.ok?r.json():Promise.reject()).then(d=>{ if(alive) setSt({loading:false,data:d,err:false}); })
+        .catch(()=>{ if(alive) setSt({loading:false,data:null,err:true}); });
+    },450);
+    return()=>{ alive=false; clearTimeout(t); };
+  },[clientId,from,to,filter]);
+  if(!clientId) return null;
+  const d=st.data;
+  if(st.err) return <div style={{color:C.yel,fontSize:12,marginTop:8}}>{sr?"Pregled kampanja trenutno nije dostupan.":"Campaign preview is currently unavailable."}</div>;
+  if(!d) return <div style={{color:C.mut,fontSize:12,marginTop:8}}>{st.loading?(sr?"Proveravam kampanje...":"Checking campaigns..."):null}</div>;
+  if(!d.connected) return <div style={{color:C.mut,fontSize:11,marginTop:6,lineHeight:1.5}}>{sr?"Ovaj klijent nema povezan Meta nalog – potrošnja se unosi ručno.":"This client has no connected Meta account – spend is entered manually."}</div>;
+  const inc=d.campaigns.filter(c=>c.included), tot=d.campaigns.reduce((a,c)=>a+c.spend,0), incS=inc.reduce((a,c)=>a+c.spend,0);
+  const fmtD=x=>bpParse(x).toLocaleDateString(sr?"sr-RS":"en-GB");
+  return <div style={{marginTop:10,background:"rgba(255,255,255,0.03)",border:`1px solid ${C.brd}`,borderRadius:10,padding:"10px 12px",opacity:st.loading?0.6:1}}>
+    <div style={{fontSize:12,marginBottom:6}}><b style={{color:C.txt}}>{sr?`Ovaj budžet prati ${inc.length} od ${d.campaigns.length} kampanja`:`This budget tracks ${inc.length} of ${d.campaigns.length} campaigns`}</b> <span style={{color:C.mut}}>· {fmtMoney(incS,"EUR")} {sr?"od":"of"} {fmtMoney(tot,"EUR")} ({fmtD(d.from)} – {fmtD(d.to)})</span></div>
+    {d.campaigns.length===0&&<div style={{color:C.mut,fontSize:12}}>{sr?"U ovom periodu nema Meta potrošnje.":"No Meta spend in this period."}</div>}
+    <div style={{maxHeight:180,overflowY:"auto"}}>
+      {d.campaigns.map(c=><div key={c.name} style={{display:"flex",gap:8,fontSize:12,padding:"3px 0",color:c.included?C.txt:C.dim}}>
+        <span style={{width:14,color:c.included?C.grn:C.dim}}>{c.included?"✓":"✕"}</span>
+        <span style={{flex:1,minWidth:0,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",textDecoration:c.included?"none":"line-through"}} title={c.name}>{c.name||(sr?"(bez naziva)":"(no name)")}</span>
+        <span style={{whiteSpace:"nowrap"}}>{fmtMoney(c.spend,"EUR")}</span>
+      </div>)}
+    </div>
+  </div>;
+}
+
 function BpForm({form,sr,mob,clients,setClients,clientsLoading,range,ym,onClose,onSaved,onDelete}){
   const edit=form.mode==="edit"?form.b:null;
   const [clientId,setClientId]=useState(edit?String(edit.client_id):"");
@@ -1110,6 +1151,8 @@ function BpForm({form,sr,mob,clients,setClients,clientsLoading,range,ym,onClose,
   const [currency,setCurrency]=useState(edit?edit.currency:"EUR");
   const [note,setNote]=useState(edit?(edit.note||""):"");
   const [campFilter,setCampFilter]=useState(edit?(edit.campaign_filter||""):"");
+  const [mInc,setMInc]=useState(()=>bpParseFilter(edit&&edit.platform==="meta"?edit.campaign_filter:"").inc.join(", "));
+  const [mExc,setMExc]=useState(()=>bpParseFilter(edit&&edit.platform==="meta"?edit.campaign_filter:"").exc.join(", "));
   const [newName,setNewName]=useState("");
   const [creatingClient,setCreatingClient]=useState(false);
   const [saving,setSaving]=useState(false);
@@ -1164,7 +1207,7 @@ function BpForm({form,sr,mob,clients,setClients,clientsLoading,range,ym,onClose,
         const tb=num(amount);
         if(!clientId){ setErr(sr?"Izaberi klijenta.":"Choose a client."); setSaving(false); return; }
         if(!isFinite(tb)||tb<0||String(amount).trim()===""){ setErr(sr?"Unesi ispravan iznos budžeta.":"Enter a valid budget amount."); setSaving(false); return; }
-        const body={client_id:Number(clientId),platform,start_date:start,end_date:end,total_budget:tb,currency,note,campaign_filter:platform==="google_ads"?campFilter:""};
+        const body={client_id:Number(clientId),platform,start_date:start,end_date:end,total_budget:tb,currency,note,campaign_filter:platform==="google_ads"?campFilter:platform==="meta"?bpComposeFilter(mInc,mExc):""};
         const r=edit
           ?await fetch(`/api/budgets?id=${edit.id}&user_id=${uid}`,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})
           :await fetch("/api/budgets",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({user_id:uid,action:"create",budgets:[body]})});
@@ -1229,6 +1272,16 @@ function BpForm({form,sr,mob,clients,setClients,clientsLoading,range,ym,onClose,
         <L c={sr?"Samo kampanje čiji naziv sadrži (opciono)":"Only campaigns whose name contains (optional)"}/>
         <input value={campFilter} onChange={e=>setCampFilter(e.target.value)} placeholder={sr?"prazno = ceo nalog, npr. Search ili RS":"empty = whole account, e.g. Search or RS"} maxLength={100} style={bpInp}/>
         <div style={{color:C.mut,fontSize:11,marginTop:6,lineHeight:1.5}}>{sr?"Ako je klijent povezan sa Google Ads (u Clients), potrošnja se popunjava automatski svako jutro. Ako nije, unosi se ručno.":"If the client is connected to Google Ads (in Clients), spend is filled in automatically every morning. If not, it is entered manually."}</div>
+      </div>}
+      {platform==="meta"&&<div style={{marginBottom:12}}>
+        <div style={{display:"grid",gridTemplateColumns:mob?"1fr":"1fr 1fr",gap:10}}>
+          <div><L c={sr?"Samo kampanje koje sadrže (opciono)":"Only campaigns containing (optional)"}/>
+            <input value={mInc} onChange={e=>setMInc(e.target.value)} placeholder={sr?"npr. Performance":"e.g. Performance"} maxLength={150} style={bpInp}/></div>
+          <div><L c={sr?"Osim kampanja koje sadrže (opciono)":"Except campaigns containing (optional)"}/>
+            <input value={mExc} onChange={e=>setMExc(e.target.value)} placeholder={sr?"npr. Marketing, Brand":"e.g. Marketing, Brand"} maxLength={150} style={bpInp}/></div>
+        </div>
+        <div style={{color:C.mut,fontSize:11,marginTop:6,lineHeight:1.5}}>{sr?"Više reči odvoji zarezom. Prazno = ceo Meta nalog. Nove kampanje koje odgovaraju pravilu ulaze u budžet same. Ako je klijent povezan sa Metom, potrošnja se popunjava automatski svako jutro.":"Separate several words with commas. Empty = the whole Meta account. New campaigns that fit the rule are included automatically. If the client is connected to Meta, spend is filled in automatically every morning."}</div>
+        <BpMetaPreview clientId={clientId} start={start} end={end} filter={bpComposeFilter(mInc,mExc)} sr={sr}/>
       </div>}
     </>}
 
