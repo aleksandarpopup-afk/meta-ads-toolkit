@@ -1,7 +1,7 @@
 // src/MetaCampaigns.jsx — Meta prikaz u Campaign Intelligence (poseban fajl, App.jsx ga učitava tek kad zatreba).
 // Podaci: /api/meta-report (Meta brojke iz baze + GA4 prihod spojen po oglasu / kampanji).
 // Načelo: GA4 prihod i Meta prihod se uvek prikazuju ODVOJENO, nikad sabrano.
-import { useState, useEffect, useMemo, Fragment } from "react";
+import { useState, useEffect, useMemo, useRef, Fragment } from "react";
 
 const C = {
   sur: "rgba(255,255,255,0.04)", brd: "rgba(255,255,255,0.08)",
@@ -21,9 +21,12 @@ const roas = (rev, spend) => (spend > 0 ? rev / spend : null);
 const fmtRoas = (x) => (x === null ? "—" : x.toFixed(2) + "x");
 const pct = (a, b, sr) => (b > 0 ? ((a / b) * 100).toFixed(2).replace(".", sr ? "," : ".") + "%" : "—");
 
-// Pretraga: kampanja koja se poklapa ostaje cela; inače ostaju samo ad setovi / oglasi koji se poklapaju
-function filterTree(campaigns, q, group) {
-  const list = group ? campaigns.filter((c) => c.group === group) : campaigns;
+const ckey = (c) => `${c.account_id}:${c.campaign_id}`;
+
+// Izabrane kampanje (prazno = sve), pa pretraga: kampanja koja se poklapa ostaje cela;
+// inače ostaju samo ad setovi / oglasi koji se poklapaju
+function filterTree(campaigns, q, sel) {
+  const list = sel.size ? campaigns.filter((c) => sel.has(ckey(c))) : campaigns;
   if (!q) return list;
   const has = (s) => String(s || "").toLowerCase().includes(q);
   const out = [];
@@ -73,7 +76,17 @@ export default function MetaCampaigns({ clientId, sr, qs, mob }) {
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState("");
   const [q, setQ] = useState("");
-  const [group, setGroup] = useState("");
+  const [sel, setSel] = useState([]);          // izabrane kampanje (ključevi); prazno = sve
+  const [pickOpen, setPickOpen] = useState(false);
+  const [pickQ, setPickQ] = useState("");
+  const pickRef = useRef(null);
+  useEffect(() => {
+    if (!pickOpen) return;
+    const h = (e) => { if (pickRef.current && !pickRef.current.contains(e.target)) setPickOpen(false); };
+    const k = (e) => { if (e.key === "Escape") setPickOpen(false); };
+    document.addEventListener("mousedown", h); document.addEventListener("keydown", k);
+    return () => { document.removeEventListener("mousedown", h); document.removeEventListener("keydown", k); };
+  }, [pickOpen]);
   const [open, setOpen] = useState({}); // otvorene kampanje / ad setovi
   const [showUnmatched, setShowUnmatched] = useState(false);
 
@@ -84,19 +97,20 @@ export default function MetaCampaigns({ clientId, sr, qs, mob }) {
     const timer = setTimeout(() => ctrl.abort(), 60000);
     fetch(`/api/meta-report?client_id=${clientId}&${qs || "days=7"}`, { signal: ctrl.signal })
       .then(async (r) => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.error || "error"); return d; })
-      .then((d) => { if (alive) { setData(d); if (group && !(d.groups || []).includes(group)) setGroup(""); } })
+      .then((d) => { if (alive) { setData(d); const keys = new Set((d.campaigns || []).map(ckey)); setSel((p) => p.filter((k) => keys.has(k))); } })
       .catch((e) => { if (alive) setErr(e.name === "AbortError" ? "timeout" : e.message); })
       .finally(() => { clearTimeout(timer); if (alive) setLoading(false); });
     return () => { alive = false; ctrl.abort(); clearTimeout(timer); };
   }, [clientId, qs]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const query = q.trim().toLowerCase();
-  const rows = useMemo(() => (data ? filterTree(data.campaigns || [], query, group) : []), [data, query, group]);
+  const selSet = useMemo(() => new Set(sel), [sel]);
+  const rows = useMemo(() => (data ? filterTree(data.campaigns || [], query, selSet) : []), [data, query, selSet]);
   // Zbir za ono što je prikazano (izabrana grupa ili pretraga); bez filtera – ukupno sa servera.
   // Kad pretraga zadrži samo deo kampanje, sabiraju se samo prikazani ad setovi / oglasi.
   const shown = useMemo(() => {
     if (!data) return null;
-    if (!query && !group) return data.totals;
+    if (!query && !sel.length) return data.totals;
     const K = ["spend", "impressions", "link_clicks", "meta_revenue", "meta_purchases", "ga4_revenue", "ga4_purchases"];
     const t = Object.fromEntries(K.map((k) => [k, 0]));
     const add = (n) => { for (const k of K) t[k] += n[k] || 0; };
@@ -105,7 +119,21 @@ export default function MetaCampaigns({ clientId, sr, qs, mob }) {
       for (const a of c.adsets) { if (!a._partial) add(a); else a.ads.forEach(add); }
     }
     return t;
-  }, [data, rows, query, group]);
+  }, [data, rows, query, sel.length]);
+  // Grafikon za izabrane kampanje: zbir njihovih dnevnih podataka
+  const daily = useMemo(() => {
+    if (!data) return [];
+    if (!sel.length) return data.daily;
+    const m = new Map();
+    for (const c of data.campaigns || []) {
+      if (!selSet.has(ckey(c))) continue;
+      for (const d of c.daily || []) {
+        const x = m.get(d.date) || { date: d.date, spend: 0, meta_revenue: 0, ga4_revenue: 0 };
+        x.spend += d.spend; x.meta_revenue += d.meta_revenue; x.ga4_revenue += d.ga4_revenue; m.set(d.date, x);
+      }
+    }
+    return [...m.values()].sort((a, b) => (a.date < b.date ? -1 : 1));
+  }, [data, sel, selSet]);
 
   const toggle = (key) => setOpen((o) => ({ ...o, [key]: !o[key] }));
 
@@ -179,16 +207,46 @@ export default function MetaCampaigns({ clientId, sr, qs, mob }) {
       {card(sr ? "Klikovi na link" : "Link clicks", Math.round(T.link_clicks).toLocaleString(sr ? "sr-RS" : "en-GB"), `CTR ${pct(T.link_clicks, T.impressions, sr)}${T.link_clicks > 0 ? ` · CPC ${money2(T.spend / T.link_clicks)}` : ""}`, C.txt, 160)}
     </div>
 
-    {!query && !group && <Chart daily={data.daily} sr={sr} />}
+    {!query && <Chart daily={daily} sr={sr} />}
 
     {!hasAny && <div style={{ color: C.mut, fontSize: 13, textAlign: "center", padding: "20px 0" }}>{sr ? "Nema Meta kampanja sa potrošnjom u ovom periodu." : "No Meta campaigns with spend in this period."}</div>}
 
     {hasAny && <div style={{ display: "flex", gap: 10, marginBottom: 10, flexWrap: "wrap" }}>
       <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={byAd ? (sr ? "🔍 Pretraži kampanju, ad set ili oglas..." : "🔍 Search campaign, ad set or ad...") : (sr ? "🔍 Pretraži kampanju..." : "🔍 Search campaign...")} style={{ flex: 1, minWidth: 200, padding: "9px 12px", borderRadius: 10, border: `1px solid ${C.brd}`, background: "rgba(255,255,255,0.03)", color: C.txt, fontSize: 13, boxSizing: "border-box" }} />
-      {showGroups && <select value={group} onChange={(e) => setGroup(e.target.value)} aria-label={sr ? "Grupa kampanja" : "Campaign group"} style={{ padding: "9px 12px", borderRadius: 10, border: `1px solid ${C.brd}`, background: "#12131c", color: C.txt, fontSize: 13, minWidth: 180 }}>
-        <option value="">{sr ? "Sve kampanje" : "All campaigns"}</option>
-        {groups.map((g) => <option key={g} value={g}>{g}</option>)}
-      </select>}
+      <div ref={pickRef} style={{ position: "relative" }}>
+        <button onClick={() => setPickOpen((v) => !v)} aria-expanded={pickOpen} aria-haspopup="listbox" style={{ padding: "9px 12px", borderRadius: 10, border: `1px solid ${sel.length ? "rgba(99,102,241,0.6)" : C.brd}`, background: sel.length ? "rgba(99,102,241,0.15)" : "#12131c", color: C.txt, fontSize: 13, minWidth: 220, display: "flex", justifyContent: "space-between", gap: 10, cursor: "pointer" }}>
+          <span>{sel.length ? (sr ? `Izabrano: ${sel.length} od ${data.campaigns.length}` : `Selected: ${sel.length} of ${data.campaigns.length}`) : (sr ? `Sve kampanje (${data.campaigns.length})` : `All campaigns (${data.campaigns.length})`)}</span><span style={{ color: C.mut }}>▾</span>
+        </button>
+        {pickOpen && <div role="listbox" aria-multiselectable="true" style={{ position: "absolute", right: 0, top: "calc(100% + 6px)", zIndex: 30, width: mob ? "min(92vw, 360px)" : 420, background: "#12131c", border: `1px solid ${C.brd}`, borderRadius: 12, boxShadow: "0 12px 32px rgba(0,0,0,0.5)", padding: 10 }}>
+          <input autoFocus value={pickQ} onChange={(e) => setPickQ(e.target.value)} placeholder={sr ? "Traži kampanju..." : "Find campaign..."} style={{ width: "100%", boxSizing: "border-box", padding: "8px 10px", borderRadius: 8, border: `1px solid ${C.brd}`, background: "rgba(255,255,255,0.04)", color: C.txt, fontSize: 13, marginBottom: 8 }} />
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 8 }}>
+            {(() => {
+              const pq = pickQ.trim().toLowerCase();
+              const vis = data.campaigns.filter((c) => !pq || String(c.campaign_name || "").toLowerCase().includes(pq));
+              const chip = (label, on) => <button key={label} onClick={on} style={{ padding: "4px 10px", borderRadius: 7, border: `1px solid ${C.brd}`, background: "transparent", color: C.acl, fontSize: 12, cursor: "pointer" }}>{label}</button>;
+              return [
+                pq ? chip(sr ? `Izaberi prikazane (${vis.length})` : `Select shown (${vis.length})`, () => setSel((p) => [...new Set([...p, ...vis.map(ckey)])])) : null,
+                chip(sr ? "Sve kampanje" : "All campaigns", () => setSel([])),
+                ...(showGroups ? groups.map((g) => chip(sr ? `Samo ${g}` : `Only ${g}`, () => setSel(data.campaigns.filter((c) => c.group === g).map(ckey)))) : [])
+              ];
+            })()}
+          </div>
+          <div style={{ maxHeight: 300, overflowY: "auto" }}>
+            {data.campaigns.filter((c) => { const pq = pickQ.trim().toLowerCase(); return !pq || String(c.campaign_name || "").toLowerCase().includes(pq); }).map((c) => {
+              const k = ckey(c), on = selSet.has(k);
+              return <label key={k} role="option" aria-selected={on} style={{ display: "flex", alignItems: "center", gap: 10, padding: "7px 6px", borderRadius: 7, cursor: "pointer", background: on ? "rgba(99,102,241,0.12)" : "transparent", fontSize: 12.5 }}>
+                <input type="checkbox" checked={on} onChange={() => setSel((p) => (on ? p.filter((x) => x !== k) : [...p, k]))} style={{ accentColor: "#6366F1", width: 15, height: 15, flexShrink: 0 }} />
+                <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: C.txt }} title={c.campaign_name}>{c.campaign_name}</span>
+                <span style={{ color: C.mut, whiteSpace: "nowrap" }}>{money(c.spend)}</span>
+              </label>;
+            })}
+          </div>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 8, paddingTop: 8, borderTop: `1px solid ${C.brd}` }}>
+            <span style={{ color: C.mut, fontSize: 12 }}>{sel.length ? (sr ? `${sel.length} izabrano` : `${sel.length} selected`) : (sr ? "Ništa nije izabrano = sve kampanje" : "None selected = all campaigns")}</span>
+            <button onClick={() => setPickOpen(false)} style={{ padding: "6px 14px", borderRadius: 8, border: "none", background: "linear-gradient(135deg,#6366F1,#4f46e5)", color: "#fff", fontSize: 12, fontWeight: 700, cursor: "pointer" }}>{sr ? "Gotovo" : "Done"}</button>
+          </div>
+        </div>}
+      </div>
     </div>}
 
     {hasAny && <div className="pm-in" style={{ overflowX: "auto", marginBottom: 12, animationDelay: "160ms" }}>
