@@ -82,6 +82,15 @@ export function groupOf(name) {
   return first.charAt(0).toUpperCase() + first.slice(1).toLowerCase();
 }
 
+// Organski Facebook/Instagram saobraćaj: GA4 ga označava kampanjom "(referral)"/"(organic)", ili nema nikakav UTM
+// a medium je referral/organic. Takav red ne pripada oglasima – prikazuje se posebno.
+const ORGANIC_CAMP = new Set(["(referral)", "(organic)", "(direct)"]);
+const ORGANIC_MEDIUM = new Set(["referral", "organic", "(none)"]);
+export function isOrganic(g) {
+  if (g.campaign && ORGANIC_CAMP.has(String(g.campaign).toLowerCase())) return true;
+  return !g.campaign && !g.term && !g.content && !g.utmId && ORGANIC_MEDIUM.has(String(g.medium || "").toLowerCase());
+}
+
 const EMPTY_GA4 = () => ({ ga4_sessions: 0, ga4_purchases: 0, ga4_revenue: 0 });
 const EMPTY_META = () => ({ spend: 0, impressions: 0, clicks: 0, link_clicks: 0, meta_purchases: 0, meta_revenue: 0, view_content: 0, add_to_cart: 0, initiate_checkout: 0 });
 function addMeta(t, r, fx) {
@@ -165,11 +174,13 @@ export function buildReport({ metaRows, campRows, ga4Rows, modes, toEur, ga4ToEu
 
   // ── GA4: svaki red Meta saobraćaja kroz lanac spajanja ──
   const unmatched = { ...EMPTY_GA4(), top: new Map() };
+  const organic = EMPTY_GA4();        // link iz običnog posta / stranice (bez UTM-a) – nije oglas
   const how = { ad_id: 0, campaign_id: 0, campaign_name: 0 };
   let ambiguous = 0;
   let ga4MetaRevenue = 0;
   for (const g0 of ga4Rows || []) {
     const g = { ...g0, revenue: ga4ToEur(g0.revenue) };
+    if (isOrganic(g)) { addGa4(organic, g); continue; }
     ga4MetaRevenue += g.revenue;
     addGa4(totals, g);
     day(g.date).ga4_revenue += g.revenue;
@@ -229,6 +240,7 @@ export function buildReport({ metaRows, campRows, ga4Rows, modes, toEur, ga4ToEu
       by: { ad_id: r2(how.ad_id), campaign_id: r2(how.campaign_id), campaign_name: r2(how.campaign_name) },
       ambiguous_revenue: r2(ambiguous)
     },
+    organic: { ga4_sessions: organic.ga4_sessions, ga4_purchases: r2(organic.ga4_purchases), ga4_revenue: r2(organic.ga4_revenue) },
     unmatched: {
       ga4_sessions: unmatched.ga4_sessions,
       ga4_purchases: r2(unmatched.ga4_purchases),
@@ -295,7 +307,7 @@ export default async function handler(req, res) {
           const token = await refreshAccessToken(g[0].refresh_token);
           const rep = await ga4FetchAll(g[0].property_id, token, {
             dateRanges: [{ startDate: S, endDate: E }],
-            dimensions: ["date", "sessionCampaignName", "sessionManualTerm", "sessionManualAdContent", "sessionCampaignId"].map((name) => ({ name })),
+            dimensions: ["date", "sessionCampaignName", "sessionManualTerm", "sessionManualAdContent", "sessionCampaignId", "sessionMedium"].map((name) => ({ name })),
             metrics: ["sessions", "transactions", "totalRevenue"].map((name) => ({ name })),
             dimensionFilter: { filter: { fieldName: "sessionSource", stringFilter: { matchType: "PARTIAL_REGEXP", value: META_SOURCE_RE, caseSensitive: false } } }
           }, { maxRows: 200000, limit: createLimiter(2) });
@@ -303,7 +315,7 @@ export default async function handler(req, res) {
             const d = row.dimensionValues.map((x) => x.value);
             const m = row.metricValues.map((x) => x.value);
             const clean = (v) => (v && v !== "(not set)" && v !== "(none)" ? v : null);
-            return { date: ga4Date(d[0]), campaign: clean(d[1]), term: clean(d[2]), content: clean(d[3]), utmId: clean(d[4]), sessions: num(m[0]), purchases: num(m[1]), revenue: num(m[2]) };
+            return { date: ga4Date(d[0]), campaign: clean(d[1]), term: clean(d[2]), content: clean(d[3]), utmId: clean(d[4]), medium: d[5] || null, sessions: num(m[0]), purchases: num(m[1]), revenue: num(m[2]) };
           });
         } catch (e) {
           ga4Error = String(e.message || e).slice(0, 200);
