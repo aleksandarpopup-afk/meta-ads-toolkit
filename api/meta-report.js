@@ -125,13 +125,14 @@ export function buildReport({ metaRows, campRows, ga4Rows, modes, toEur, ga4ToEu
     const key = `${r.account_id}|${r.campaign_id || "?"}`;
     let c = camps.get(key);
     if (!c) {
-      c = { campaign_id: r.campaign_id || null, campaign_name: r.campaign_name || null, account_id: r.account_id, group: groupOf(r.campaign_name), ...EMPTY_META(), ...EMPTY_GA4(), ga4_unassigned_revenue: 0, adsets: new Map(), _names: new Set() };
+      c = { campaign_id: r.campaign_id || null, campaign_name: r.campaign_name || null, account_id: r.account_id, group: groupOf(r.campaign_name), ...EMPTY_META(), ...EMPTY_GA4(), ga4_unassigned_revenue: 0, adsets: new Map(), _names: new Set(), _daily: new Map() };
       camps.set(key, c);
     }
     if (r.campaign_name) c._names.add(r.campaign_name);
     if (r.campaign_name && (!c._last || r.date >= c._last)) { c.campaign_name = r.campaign_name; c._last = r.date; c.group = groupOf(r.campaign_name); }
     return c;
   };
+  const cday = (c, d) => { let x = c._daily.get(d); if (!x) { x = { date: d, spend: 0, meta_revenue: 0, ga4_revenue: 0 }; c._daily.set(d, x); } return x; };
   const day = (d) => { let x = daily.get(d); if (!x) { x = { date: d, spend: 0, meta_revenue: 0, ga4_revenue: 0 }; daily.set(d, x); } return x; };
 
   for (const r of metaRows) {
@@ -150,6 +151,7 @@ export function buildReport({ metaRows, campRows, ga4Rows, modes, toEur, ga4ToEu
     addMeta(a, r, fx);
     adIndex.set(String(r.ad_id), { c, s, a });
     const dd = day(r.date); dd.spend += fx(num(r.spend)); dd.meta_revenue += fx(num(r.revenue));
+    const cd = cday(c, r.date); cd.spend += fx(num(r.spend)); cd.meta_revenue += fx(num(r.revenue));
   }
   // Nalozi bez podataka po oglasu – samo po kampanji (npr. stariji uvoz)
   for (const r of campRows) {
@@ -158,6 +160,7 @@ export function buildReport({ metaRows, campRows, ga4Rows, modes, toEur, ga4ToEu
     addMeta(c, r, fx);
     addMeta(totals, r, fx);
     const dd = day(r.date); dd.spend += fx(num(r.spend)); dd.meta_revenue += fx(num(r.revenue));
+    const cd = cday(c, r.date); cd.spend += fx(num(r.spend)); cd.meta_revenue += fx(num(r.revenue));
   }
 
   // Indeksi kampanja: po ID-ju i po očišćenom nazivu (svi nazivi viđeni u periodu)
@@ -190,20 +193,20 @@ export function buildReport({ metaRows, campRows, ga4Rows, modes, toEur, ga4ToEu
     if (allow("ad_id")) {
       for (const v of [g.term, g.utmId, g.content]) {
         const hit = v && adIndex.get(String(v).trim());
-        if (hit) { addGa4(hit.c, g); addGa4(hit.s, g); addGa4(hit.a, g); how.ad_id += g.revenue; done = true; break; }
+        if (hit) { addGa4(hit.c, g); addGa4(hit.s, g); addGa4(hit.a, g); cday(hit.c, g.date).ga4_revenue += g.revenue; how.ad_id += g.revenue; done = true; break; }
       }
     }
     if (!done && allow("campaign_id")) {
       for (const v of [g.campaign, g.utmId]) {
         const c = v && campById.get(String(v).trim());
-        if (c) { addGa4(c, g); c.ga4_unassigned_revenue += g.revenue; how.campaign_id += g.revenue; done = true; break; }
+        if (c) { addGa4(c, g); c.ga4_unassigned_revenue += g.revenue; cday(c, g.date).ga4_revenue += g.revenue; how.campaign_id += g.revenue; done = true; break; }
       }
     }
     if (!done && allow("campaign_name")) {
       const k = normName(g.campaign);
       if (k && campByName.has(k)) {
         const c = campByName.get(k);
-        if (c) { addGa4(c, g); c.ga4_unassigned_revenue += g.revenue; how.campaign_name += g.revenue; done = true; }
+        if (c) { addGa4(c, g); c.ga4_unassigned_revenue += g.revenue; cday(c, g.date).ga4_revenue += g.revenue; how.campaign_name += g.revenue; done = true; }
         else ambiguous += g.revenue;
       }
     }
@@ -221,8 +224,9 @@ export function buildReport({ metaRows, campRows, ga4Rows, modes, toEur, ga4ToEu
       const { ads: _, ...rest } = s;
       return { ...round(rest), ads };
     }).sort((x, y) => y.spend - x.spend);
-    const { adsets: _a, _names, _last, ...rest } = c;
-    return { ...round(rest), ga4_unassigned_revenue: r2(c.ga4_unassigned_revenue), adsets };
+    const { adsets: _a, _names, _last, _daily, ...rest } = c;
+    const daily = [..._daily.values()].sort((a, b) => (a.date < b.date ? -1 : 1)).map((d) => ({ date: d.date, spend: r2(d.spend), meta_revenue: r2(d.meta_revenue), ga4_revenue: r2(d.ga4_revenue) }));
+    return { ...round(rest), ga4_unassigned_revenue: r2(c.ga4_unassigned_revenue), adsets, daily };
   }).sort((x, y) => y.spend - x.spend);
 
   const groupSpend = new Map();
